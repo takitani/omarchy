@@ -13,6 +13,7 @@ Item {
   property string omarchyPath: Quickshell.env("OMARCHY_PATH")
   property var shell: null
   property var manifest: null
+  MenuUsageStore { id: usage }
 
   // Plugin lifecycle hooks. The host calls open(payloadJson) after
   // `omarchy-shell shell summon omarchy.menu ...` and close() when hidden.
@@ -586,13 +587,15 @@ Item {
 
         var detail = root.parentPathFor(entry.id)
         var row = root.displayRow(entry, detail, root.searchScore(entry, query))
+        row.matchPriority = MenuModel.searchMatchPriority(entry, query)
+        row.usageCount = usage.count(row.itemId)
+        row.lastUsedAt = usage.lastUsedAt(row.itemId)
         if (entry.parent === active) currentRows.push(row)
         else drilldownRows.push(row)
       }
 
       var searchSort = function(a, b) {
-        if (a.score !== b.score) return a.score - b.score
-        return a.path.localeCompare(b.path)
+        return MenuModel.compareSearchRows(a, b)
       }
 
       currentRows.sort(searchSort)
@@ -731,8 +734,14 @@ Item {
 
     var row = displayModel.get(index)
     if (row.kind === "menu" || row.kind === "link") {
+      // Opening a submenu is navigation, not a choice. Recording it here would
+      // teach the menu from browsing, and every leaf pick would also credit
+      // each of its ancestors.
       root.setActiveMenu(row.target || row.itemId, true, fromPointer)
-    } else if (row.kind === "app") {
+      return
+    }
+    root.recordUse(row.itemId)
+    if (row.kind === "app") {
       var appId = row.appId
       var label = row.label
       applySerial = requestSerial
@@ -775,6 +784,14 @@ Item {
     opened = false
     filterText = ""
     root.finishRequest(value)
+  }
+
+  // Everything under Remove uninstalls something. Learning from those picks
+  // puts the row that removes an application above the application itself for
+  // its own name, and activating it records it again, so it never falls back.
+  function recordUse(itemId) {
+    if (!itemId || root.isDescendantOf(itemId, "remove")) return
+    usage.record(itemId)
   }
 
   function applySelected(id, action) {
@@ -913,6 +930,13 @@ Item {
     target: root.appLibrary
     function onAppsChanged() {
       if (root.providersLoaded["apps"]) root.mergeAppRows()
+    }
+  }
+
+  Connections {
+    target: usage
+    function onLoadedChanged() {
+      if (usage.loaded && root.opened && root.filterText.trim()) root.rebuildDisplay()
     }
   }
 
