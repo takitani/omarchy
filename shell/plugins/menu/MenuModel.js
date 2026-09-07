@@ -338,6 +338,22 @@ function matchesQuery(entry, query, visible) {
   return true
 }
 
+// Typing a prefix means the start of a word, not the start of the label: "chr"
+// is how someone reaches Google Chrome, and read as a bare substring the
+// browser sorted below the row that uninstalls it. Every non-alphanumeric
+// character is a word break, so "google-chrome", "Google Chrome" and
+// "Heroic (Epic Games)" all answer alike, and the term is lowercased here
+// rather than trusted to arrive that way.
+function labelWordPrefix(label, needle) {
+  var term = String(needle || "").toLowerCase()
+  if (!term) return false
+  var words = String(label || "").toLowerCase().split(/[^a-z0-9]+/)
+  for (var i = 0; i < words.length; i++) {
+    if (words[i] && words[i].indexOf(term) === 0) return true
+  }
+  return false
+}
+
 function searchMatchPriority(entry, query) {
   var needle = String(query || "").toLowerCase().trim()
   if (!entry || !needle) return 0
@@ -349,7 +365,13 @@ function searchMatchPriority(entry, query) {
   for (var i = 0; i < aliases.length; i++) {
     if (String(aliases[i] || "").toLowerCase().trim() === needle) return 6
   }
-  if (label.indexOf(needle) === 0) return 5
+  // An application whose name the query prefixes at any word belongs in the
+  // same tier as one it prefixes at the first: usage may only reorder inside a
+  // tier, and leaving the later-word case a tier down is what kept a browser
+  // picked ten times below the row that uninstalls it. Which word matched is
+  // still scored, by searchScore. Menu rows keep the whole-label rule, so no
+  // Install or Trigger row moves on the strength of its second word.
+  if (label.indexOf(needle) === 0 || (entry.kind === "app" && labelWordPrefix(label, needle))) return 5
   for (var j = 0; j < aliases.length; j++) {
     if (String(aliases[j] || "").toLowerCase().trim().indexOf(needle) === 0) return 4
   }
@@ -384,6 +406,12 @@ function searchScore(items, entry, query) {
   // for Zen Browser) beats exact-labeled menu entries like Install > Zen.
   else if (entry.kind === "app" && label.split(/\s+/).indexOf(needle) >= 0) score = 0
   else if (label.indexOf(needle) === 0) score = 10
+  // Between the tiers either side of it, and forced there by the biases below:
+  // 14 - 5 = 9 puts the application under 10, the Setup, Install and Remove
+  // rows that merely name it, while 14 - 5 = 9 stays over 10 - 2 = 8, a menu
+  // whose own label starts with the query. 13 would tie that menu, 15 would
+  // lose to the action rows, so 14 is the only integer that clears both.
+  else if (entry.kind === "app" && labelWordPrefix(label, needle)) score = 14
   else if (label.indexOf(needle) >= 0) score = 30
   else if (nameText.indexOf(needle) >= 0) score = 40
   else if (descriptionTextMatches(needle, descriptionText)) score = 60
@@ -552,6 +580,7 @@ if (typeof module !== "undefined") {
     termInSearchWords: termInSearchWords,
     descriptionTextMatches: descriptionTextMatches,
     matchesQuery: matchesQuery,
+    labelWordPrefix: labelWordPrefix,
     searchMatchPriority: searchMatchPriority,
     compareSearchRows: compareSearchRows,
     searchScore: searchScore,

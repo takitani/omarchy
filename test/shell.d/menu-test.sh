@@ -109,6 +109,10 @@ assertEqual(menu.searchMatchPriority({ kind: 'app', label: 'Brave', aliases: ['B
 assertEqual(menu.searchMatchPriority({ kind: 'action', label: 'Install', aliases: [] }, 'in'), 5, 'menu ranks command label prefixes like application prefixes')
 assertEqual(menu.searchMatchPriority({ kind: 'app', label: 'Zen Browser', aliases: [] }, 'zen'), 7, 'menu keeps whole-word application matches in the exact tier')
 assertEqual(menu.searchMatchPriority({ kind: 'action', label: 'Install Package', aliases: [] }, 'package'), 3, 'menu keeps label substring matches above metadata matches')
+assertEqual(menu.searchMatchPriority({ kind: 'app', label: 'Google Chrome', aliases: [] }, 'chr'), 5, 'menu reads a query starting a later word of an app name as a label prefix')
+assertEqual(menu.searchMatchPriority({ kind: 'action', label: 'Google Chrome', aliases: [] }, 'chr'), 3, 'menu leaves menu rows on the whole-label rule')
+assert(menu.labelWordPrefix('Heroic (Epic Games)', 'epic'), 'menu breaks label words on every non-alphanumeric character')
+assert(menu.labelWordPrefix('GOOGLE CHROME', 'chr'), 'menu compares label words without trusting the caller to lowercase')
 assertEqual(menu.searchMatchPriority({ kind: 'action', label: 'Add', aliases: [], id: 'install.aur' }, 'aur'), 2, 'menu keeps id matches above description matches')
 assertEqual(menu.searchMatchPriority({ kind: 'action', label: 'Help', aliases: [], id: 'learn.help', description: 'read the guide' }, 'guide'), 1, 'menu gives description-only matches the weakest learned tier')
 assert(
@@ -172,7 +176,8 @@ const rankBase = menu.mergeMenuSources(defaultItems, [])
 const ranked = menu.mergeAppRows(rankBase.items, rankBase.itemOrder, [
   { id: 'apps.brave', parent: 'apps', kind: 'app', label: 'Brave', description: '', aliases: [] },
   { id: 'apps.fontforge', parent: 'apps', kind: 'app', label: 'FontForge', description: '', aliases: [] },
-  { id: 'apps.zen', parent: 'apps', kind: 'app', label: 'Zen Browser', description: '', aliases: [] }
+  { id: 'apps.zen', parent: 'apps', kind: 'app', label: 'Zen Browser', description: '', aliases: [] },
+  { id: 'apps.chrome', parent: 'apps', kind: 'app', label: 'Google Chrome', description: '', aliases: [] }
 ])
 const rankScore = (id, query) => menu.searchScore(ranked.items, ranked.items[id], query)
 assert(
@@ -190,6 +195,25 @@ assert(
 assert(
   rankScore('style.font', 'font') < rankScore('apps.fontforge', 'font'),
   'menu keeps a better-matching menu entry above a weaker app match'
+)
+// "chr" starts the second word of Google Chrome. Read as a bare substring, the
+// browser sorted a whole tier below the row that uninstalls it.
+assert(
+  ['install.browser.chrome', 'remove.browser.chrome', 'setup.default.browser.chrome'].every(
+    id => rankScore('apps.chrome', 'chr') < rankScore(id, 'chr')
+  ),
+  'menu ranks an installed app above menu entries when the query starts a later word of its name'
+)
+assert(
+  rankScore('apps.chrome', 'chr') < rankScore('apps.chrome', 'hrom'),
+  'menu ranks a word-boundary prefix above a match that starts inside a word'
+)
+// The counterweight, and what pins the word-prefix tier between the two either
+// side of it: a menu whose own label starts with the query stays above an app
+// that matched only on a later word.
+assert(
+  rankScore('setup.default.browser', 'bro') < rankScore('apps.zen', 'bro'),
+  'menu keeps a label-prefixing menu above an app matching a later word'
 )
 
 // Routing: htop ships `Keywords=system;...`, which app rows carry as aliases.
