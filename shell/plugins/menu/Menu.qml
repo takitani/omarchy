@@ -695,7 +695,7 @@ Item {
         itemId: "dmenu.apply", disabled: false, kind: "dmenu", icon: "", iconFont: "",
         appIcon: "", appId: "", label: Commons.I18n.t("common.apply"), target: "",
         detail: Commons.I18n.tn("menu.selectedCount", root.dmenuSelected.length).arg(Commons.I18n.formatNumber(root.dmenuSelected.length)), path: "", childCount: 0,
-        action: "", provider: "", score: -1, section: ""
+        action: "", provider: "", score: -1, usageCount: 0, lastUsedAt: 0, section: ""
       })
     }
     var query = root.filterText.trim().toLowerCase()
@@ -726,6 +726,8 @@ Item {
         action: "",
         provider: "",
         score: i,
+        usageCount: 0,
+        lastUsedAt: 0,
         section: ""
       })
     }
@@ -783,17 +785,14 @@ Item {
 
         var detail = root.isSnapshotRow(entry.id) && entry.description ? entry.description : root.parentPathFor(entry.id)
         var row = root.displayRow(entry, detail, root.searchScore(entry, query))
+        row.usageCount = menuUsage.count(entry.id)
+        row.lastUsedAt = menuUsage.lastUsedAt(entry.id)
         if (entry.parent === active) currentRows.push(row)
         else drilldownRows.push(row)
       }
 
-      var searchSort = function(a, b) {
-        if (a.score !== b.score) return a.score - b.score
-        return a.path.localeCompare(b.path)
-      }
-
-      currentRows.sort(searchSort)
-      drilldownRows.sort(searchSort)
+      currentRows.sort(MenuModel.compareSearchRows)
+      drilldownRows.sort(MenuModel.compareSearchRows)
       root.searchDivider = currentRows.length > 0 && drilldownRows.length > 0
       if (root.searchDivider) {
         for (var d = 0; d < drilldownRows.length; d++) drilldownRows[d].section = "drilldown"
@@ -956,9 +955,19 @@ Item {
     if (!root.rowSelectable(index)) return
 
     var row = displayModel.get(index)
+    // Opening a submenu is navigation, not a choice. Returning here rather
+    // than recording below is what keeps browsing from teaching the menu, and
+    // what keeps a leaf pick from also crediting each of its ancestors.
     if (row.kind === "menu" || row.kind === "link") {
       root.setActiveMenu(row.target || row.itemId, true, fromPointer)
-    } else if (row.kind === "app") {
+      return
+    }
+
+    // The row the user saw and search ranked, not the hidden Alt or Ctrl
+    // stand-in that runs in its place below.
+    root.recordUse(row.itemId)
+
+    if (row.kind === "app") {
       var appId = row.appId
       var label = row.label
       applySerial = requestSerial
@@ -1019,6 +1028,14 @@ Item {
     opened = false
     filterText = ""
     root.finishRequest(value)
+  }
+
+  // Search ranks a row it has been picked from above an equal match it has
+  // not, so every pick that counts comes through here. What counts is
+  // MenuModel.recordsUse: not a submenu, and nothing that uninstalls.
+  function recordUse(itemId) {
+    if (!MenuModel.recordsUse(root.items, root.item(itemId))) return
+    menuUsage.record(itemId)
   }
 
   function applySelected(id, action) {
@@ -1391,6 +1408,21 @@ Item {
     onLoaded: { root.menuCatalog = root.parseCatalog(text()); root.rebuildItemsFromSources(true) }
     onLoadFailed: { root.menuCatalog = ({}); root.rebuildItemsFromSources(true) }
     onFileChanged: reload()
+  }
+
+  // What has been picked before, which search uses to break ties between rows
+  // that match the query equally well.
+  MenuUsageStore { id: menuUsage }
+
+  // The state file is read a moment after the shell starts, so a search put on
+  // screen before it lands was ranked without it. Rank it again once it is
+  // there, and only then: a rebuild with no query or no menu on screen has
+  // nothing to reorder.
+  Connections {
+    target: menuUsage
+    function onLoadedChanged() {
+      if (menuUsage.loaded && root.opened && !root.dmenuActive && root.filterText.trim()) root.rebuildDisplay()
+    }
   }
 
   // ---------------------------------------------------------------- guards

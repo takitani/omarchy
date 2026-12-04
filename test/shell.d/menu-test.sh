@@ -7,6 +7,7 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
 run_node_test <<'JS'
 const fs = require('fs')
 const menu = requireFromRoot('shell/plugins/menu/MenuModel.js')
+const usage = requireFromRoot('shell/plugins/menu/MenuUsage.js')
 const defaultMenuJsonc = fs.readFileSync(path.join(root, 'default/omarchy/omarchy-menu.jsonc'), 'utf8')
 
 const snapshotTitle = 'Snapshot 12 (4.0.5-1 (255bb001a) · Dec 2 00:07)'
@@ -188,6 +189,8 @@ assertDeepEqual(
     action: 'custom-theme',
     provider: '',
     score: 12,
+    usageCount: 0,
+    lastUsedAt: 0,
     section: 'search'
   },
   'menu builds display rows'
@@ -246,6 +249,112 @@ assert(
   rankScore('apps.vim', 'vi') < menu.searchScore(ranked.items, { ...ranked.items['apps.evince'], important: true }, 'vi'),
   'menu keeps a better match above an important one'
 )
+
+// A term that starts inside a word prefixes no word: qbittorrent.desktop is
+// named qBittorrent, and "torrent" has to land on the rung a bare substring
+// earns (30, less the 5 an app row is lifted by) rather than the one a later
+// name word earns ("chro" in Google Chrome, 12 less the same 5).
+const torrents = menu.mergeAppRows(rankBase.items, rankBase.itemOrder, [
+  { id: 'apps.qbittorrent', parent: 'apps', kind: 'app', label: 'qBittorrent', description: '', aliases: [] }
+])
+assertEqual(
+  menu.searchTier(menu.searchScore(torrents.items, torrents.items['apps.qbittorrent'], 'torrent')),
+  25,
+  'menu reads a term starting inside a word as no word prefix'
+)
+
+// Usage ranking. A row carries what it was picked, and the comparator may
+// reorder rows inside a rung but never across one.
+const rankRow = (id, query) => menu.displayRow(
+  ranked.items, ranked.itemOrder, {}, {}, ranked.items[id], '', menu.searchScore(ranked.items, ranked.items[id], query)
+)
+const withUsage = (row, count, lastUsedAt) => ({ ...row, usageCount: count, lastUsedAt: lastUsedAt })
+
+// An app row's best rungs score below zero (an exact label match is the 0 rung
+// less the 5 an app row is lifted by), where a divide truncating toward zero
+// would read -5 * 10000000 + its tiebreaks as the -4 rung.
+const vimExact = menu.searchScore(ranked.items, ranked.items['apps.vim'], 'vim')
+assert(vimExact < 0, 'menu scores an exactly matching app row below zero')
+assertEqual(menu.searchTier(vimExact), -5, 'menu reads one rung for a score an app row drove below zero')
+
+// Both Chrome rows match "chro" at the label-prefix rung, so only the
+// tiebreaks under it separate them: Install is the shallower path and sorts
+// first until the other one has been picked.
+const chromeInstall = rankRow('install.browser.chrome', 'chro')
+const chromeDefault = rankRow('setup.default.browser.chrome', 'chro')
+assertEqual(menu.searchTier(chromeInstall.score), menu.searchTier(chromeDefault.score), 'menu puts two equally matching menu rows on one rung')
+assert(menu.compareSearchRows(chromeInstall, chromeDefault) < 0, 'menu sorts equal matches by score while neither has been picked')
+assert(
+  menu.compareSearchRows(withUsage(chromeDefault, 1, 100), chromeInstall) < 0,
+  'menu lifts a row that was picked above an equal match that never was'
+)
+assert(
+  menu.compareSearchRows(withUsage(chromeDefault, 2, 100), withUsage(chromeInstall, 1, 400)) < 0,
+  'menu ranks the row picked more often above the one picked more recently'
+)
+assert(
+  menu.compareSearchRows(withUsage(chromeDefault, 1, 400), withUsage(chromeInstall, 1, 100)) < 0,
+  'menu breaks a tie in picks with the row picked last'
+)
+assert(
+  menu.compareSearchRows(rankRow('apps.chrome', 'chro'), withUsage(chromeInstall, 99, 999999)) < 0,
+  'menu keeps a better match above a worse one picked many times'
+)
+assert(
+  menu.compareSearchRows(withUsage(rankRow('apps.chrome', 'chro'), 0, 0), withUsage(chromeInstall, 0, 0)) < 0,
+  'menu falls back to the score when neither row was ever picked'
+)
+
+// What a pick teaches search. Browsing teaches it nothing, and neither does
+// uninstalling: learning from Remove put the row that removes an application
+// above the application itself for its own name.
+assert(!menu.recordsUse(ranked.items, ranked.items['install.browser']), 'menu learns nothing from opening a submenu')
+assert(!menu.recordsUse(ranked.items, { id: 'learn.omarchy.manual', kind: 'link', target: 'learn.omarchy' }), 'menu learns nothing from a row that opens another menu')
+assert(!menu.recordsUse(ranked.items, ranked.items['remove.browser.chrome']), 'menu learns nothing from a row that uninstalls something')
+assert(menu.recordsUse(ranked.items, ranked.items['install.browser.chrome']), 'menu learns from an action it ran')
+assert(menu.recordsUse(ranked.items, ranked.items['apps.chrome']), 'menu learns from an application it launched')
+
+// What the row is called decides it, not whether its parents are all there: a
+// user extension declaring remove.extras.chrome without a remove.extras
+// submenu leaves no chain to walk, and that row recorded.
+const gapped = menu.mergeMenuSources(defaultItems, [
+  menu.normalizeItem('remove.extras.chrome', { label: 'Chrome', action: 'omarchy-pkg-remove google-chrome' })
+])
+assertEqual(menu.item(gapped.items, 'remove.extras'), null, 'menu has no submenu between the uninstall row and Remove')
+assert(!menu.recordsUse(gapped.items, gapped.items['remove.extras.chrome']), 'menu learns nothing from an uninstall row whose submenu is missing')
+
+// An entry may declare its parent instead of being named for it, so the name
+// is not the whole story either: a row parented to a Remove submenu that is
+// itself absent passes both the dotted name and the chain walk.
+const parented = menu.mergeMenuSources(defaultItems, [
+  menu.normalizeItem('extras.chrome', { label: 'Chrome', parent: 'remove.extras', action: 'omarchy-pkg-remove google-chrome' })
+])
+assertEqual(menu.item(parented.items, 'remove.extras'), null, 'menu has no submenu above the parented uninstall row')
+assert(!menu.recordsUse(parented.items, parented.items['extras.chrome']), 'menu learns nothing from an uninstall row that declares a Remove parent')
+
+// The state file is hand-editable and can be read half-written, so a record it
+// cannot believe is dropped rather than ranked with.
+assertDeepEqual(
+  usage.parse('{"version":1,"records":{"apps.brave":{"count":3,"lastUsedAt":42}}}'),
+  { 'apps.brave': { count: 3, lastUsedAt: 42 } },
+  'menu usage parses persisted records'
+)
+assertDeepEqual(usage.parse('{broken'), {}, 'menu usage ignores corrupt persisted records')
+assertDeepEqual(usage.parse(''), {}, 'menu usage reads a missing state file as nothing picked yet')
+assertDeepEqual(usage.parse('{"version":2,"records":{"apps.brave":{"count":3,"lastUsedAt":42}}}'), {}, 'menu usage ignores records in a format it does not know')
+assertDeepEqual(usage.parse('{"version":1,"records":{"apps.brave":{"count":1e400,"lastUsedAt":42}}}'), {}, 'menu usage drops a record whose count is not finite')
+assertDeepEqual(usage.parse('{"version":1,"records":{"apps.brave":{"count":3,"lastUsedAt":1e400}}}'), {}, 'menu usage drops a record whose timestamp is not finite')
+assertDeepEqual(usage.parse('{"version":1,"records":{"apps.brave":{"count":null,"lastUsedAt":42}}}'), {}, 'menu usage drops a record with no count')
+assertDeepEqual(
+  usage.parse('{"version":1,"records":{"apps.brave":{"count":9,"lastUsedAt":11},"apps.bad":{"count":"Infinity","lastUsedAt":1}}}'),
+  { 'apps.brave': { count: 9, lastUsedAt: 11 } },
+  'menu usage keeps the records it believes beside one it drops'
+)
+const recordedUsage = usage.record({ 'install.browser.chrome': { count: 2, lastUsedAt: 10 } }, 'install.browser.chrome', 99)
+assertDeepEqual(recordedUsage, { 'install.browser.chrome': { count: 3, lastUsedAt: 99 } }, 'menu usage records frequency and recency')
+assertEqual(usage.count(recordedUsage, 'install.browser.chrome'), 3, 'menu usage reads activation count')
+assertEqual(usage.lastUsedAt(recordedUsage, 'install.browser.chrome'), 99, 'menu usage reads activation recency')
+assertEqual(usage.count({}, 'apps.brave'), 0, 'menu usage reads nothing for a row never picked')
 
 // Routing: htop ships `Keywords=system;...`, which app rows carry as aliases.
 // An installed app must never capture a menu route (SUPER+ESCAPE opens the

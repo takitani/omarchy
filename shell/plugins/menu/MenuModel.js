@@ -418,6 +418,14 @@ function matchesQuery(entry, query, visible) {
   return true
 }
 
+// One match tier: the unit searchScore multiplies a rung by. Everything below
+// it is a tiebreak, and their sum has to stay inside one tier or a rung would
+// stop deciding -- depth reaches 32 * 100000, a submenu outranking an action
+// is 50000, and `order` is a row's place in the merged file, which leaves
+// 10000000 - 3200000 - 50000 = 6750000 for it. searchTier divides this back
+// out, which is what lets usage reorder rows inside a rung and never past it.
+var SEARCH_TIER = 10000000
+
 function searchScore(items, entry, query) {
   var needle = String(query || "").toLowerCase().trim()
   var label = entry.label.toLowerCase()
@@ -448,7 +456,59 @@ function searchScore(items, entry, query) {
   // Within a tier, a shallower entry wins ("abou" finds System > About before
   // Appearance > Branding > About); at equal depth a submenu beats an action.
   var opensMenu = entry.kind === "menu" || entry.kind === "link"
-  return score * 10000000 + depthFor(items, entry.id) * 100000 + (opensMenu ? 0 : 50000) + entry.order
+  return score * SEARCH_TIER + depthFor(items, entry.id) * 100000 + (opensMenu ? 0 : 50000) + entry.order
+}
+
+// The rung a score landed on, recovered by dividing the tier unit back out
+// instead of scoring the entry a second time against a ladder that would have
+// to be kept in step with searchScore. Math.floor is what makes it hold for
+// the rungs an app row drives below zero (an exact label match scores 0 - 5):
+// the tiebreaks are never negative, so -5 * SEARCH_TIER + 3250000 floors to
+// -5, the same rung as -5 * SEARCH_TIER + 0.
+function searchTier(score) {
+  return Math.floor((Number(score) || 0) / SEARCH_TIER)
+}
+
+// What was picked before breaks ties between equal matches, and never lifts a
+// worse match over a better one. Comparing the rung first is what enforces
+// that: a row that matched better is already below every row that matched
+// worse, whatever either has been picked, so no count can reach across. Inside
+// a rung it is what was picked most, then what was picked last, and only then
+// the score's own tiebreaks (shallower first, a submenu before an action, file
+// order) with the path behind them to keep the order stable.
+function compareSearchRows(a, b) {
+  var tier = searchTier(a.score) - searchTier(b.score)
+  if (tier !== 0) return tier
+  var count = (Number(b.usageCount) || 0) - (Number(a.usageCount) || 0)
+  if (count !== 0) return count
+  var recent = (Number(b.lastUsedAt) || 0) - (Number(a.lastUsedAt) || 0)
+  if (recent !== 0) return recent
+  if (a.score !== b.score) return a.score - b.score
+  return String(a.path || "").localeCompare(String(b.path || ""))
+}
+
+// What a pick is allowed to teach search. Opening a submenu is navigation and
+// not a choice, so menu and link rows teach nothing, and every row under
+// Remove uninstalls something: learning from those put the row that removes an
+// application above the application itself for its own name, and activating it
+// recorded it again, so it never fell back.
+//
+// The dotted id is read before the parent chain is walked, because
+// isDescendantOf stops at the first parent that is missing from items: a user
+// extension declaring `remove.extras.chrome` without a `remove.extras`
+// submenu broke the chain, and that row recorded. No other row can be named
+// `remove.*`, since app rows are `apps.<desktop id>` and a provider's rows are
+// `<menuId>.<slug>` under the submenu that produced them.
+function recordsUse(items, entry) {
+  if (!entry || !entry.id) return false
+  if (entry.kind === "menu" || entry.kind === "link") return false
+  // Named three ways because the chain walk alone fails open: it stops at the
+  // first link it cannot resolve, so an entry an extension drops under Remove
+  // without declaring the submenu above it would teach the menu to rank the
+  // row that uninstalls an application over the application.
+  return !(entry.id === "remove" || entry.id.indexOf("remove.") === 0
+           || entry.parent === "remove" || String(entry.parent || "").indexOf("remove.") === 0
+           || isDescendantOf(items, entry.id, "remove"))
 }
 
 function displayRow(items, itemOrder, checkedResults, disabledResults, entry, detail, score, section) {
@@ -469,6 +529,11 @@ function displayRow(items, itemOrder, checkedResults, disabledResults, entry, de
     action: entry.action || "",
     provider: entry.provider || "",
     score: score || 0,
+    // Search fills these in from what has been picked before. Every row
+    // declares them, because a ListModel fixes its roles on the first rows
+    // appended to it and browse rows are appended first.
+    usageCount: 0,
+    lastUsedAt: 0,
     section: section || ""
   }
 }
@@ -810,6 +875,9 @@ if (typeof module !== "undefined") {
     descriptionTextMatches: descriptionTextMatches,
     matchesQuery: matchesQuery,
     searchScore: searchScore,
+    searchTier: searchTier,
+    compareSearchRows: compareSearchRows,
+    recordsUse: recordsUse,
     dmenuValue: dmenuValue,
     dmenuSelections: dmenuSelections,
     toggleDmenuSelection: toggleDmenuSelection,

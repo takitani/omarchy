@@ -46,6 +46,12 @@ submenu. The fields:
 | `alt` | Id of another action entry that stands in for this row while Alt is held |
 | `ctrl` | Id of another action entry that stands in for this row while Ctrl is held |
 
+Search breaks a tie the same way on its own: among entries that match a query
+equally well, the ones you have picked before come first, by how often and
+then how recently. That never reaches across to a better match. The counts
+live in `~/.local/state/omarchy/menu-usage.json`, written as each row is
+picked; opening a submenu and anything under Remove teach it nothing.
+
 Do not add `aliases` to new entries. They are reserved for established
 alternate names users already type (`power-menu`, `settings`), kept for
 compatibility — see `AGENTS.md`. Search does not need them: labels, the last
